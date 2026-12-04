@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0c0e12" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>AR Paper Trace — Трекинг листа А3</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="stage">
+    <div id="zoomContainer">
+      <video id="cam" autoplay playsinline muted></video>
+      <canvas id="demoCanvas"></canvas>
+      <canvas id="warpedCanvas"></canvas>
+      <canvas id="hudCanvas"></canvas>
+      <div id="handlesLayer"></div>
+    </div>
+  </div>
+
+  <!-- Top HUD -->
+  <header id="topBar">
+    <div class="status-pill" id="statusPill">
+      <span class="led" id="statusLed"></span>
+      <span id="statusText">Ищу 4 метки…</span>
+    </div>
+    <div class="top-actions">
+      <button class="icon-btn" id="btnTorch" title="Фонарик" aria-label="Фонарик">🔦</button>
+      <button class="icon-btn" id="btnCamSwitch" title="Сменить камеру / объектив" aria-label="Сменить камеру">📷</button>
+      <button class="icon-btn" id="btnFreeze" title="Заморозить позицию" aria-label="Заморозить">❄️</button>
+      <button class="icon-btn" id="btnLockUi" title="Заблокировать кнопки" aria-label="Замок UI">🔒</button>
+      <button class="icon-btn" id="btnHelp" title="Инструкция" aria-label="Инструкция">?</button>
+    </div>
+  </header>
+
+  <button id="unlockBtn" type="button">🔓 Разблокировать</button>
+
+  <!-- Bottom Control Sheet -->
+  <section id="bottomSheet" aria-label="Управление">
+    <div class="sheet-header">
+      <div class="mode-tabs" role="tablist">
+        <button class="mode-tab active" data-mode="marks" role="tab">4 Метки</button>
+        <button class="mode-tab" data-mode="paper" role="tab">Лист А3</button>
+        <button class="mode-tab" data-mode="manual" role="tab">Вручную</button>
+      </div>
+      <button class="collapse-btn" id="btnCollapse" title="Свернуть панель" aria-label="Свернуть панель">▾</button>
+    </div>
+
+    <div class="sheet-body">
+      <div class="control-row">
+        <span class="control-label">Прозрачность</span>
+        <input type="range" id="rangeOpacity" min="10" max="100" value="78" />
+        <span class="control-val" id="valOpacity">78%</span>
+      </div>
+
+      <div class="control-row">
+        <span class="control-label">Масштаб А3</span>
+        <input type="range" id="rangeScale" min="70" max="135" value="106" />
+        <span class="control-val" id="valScale">106%</span>
+      </div>
+
+      <div class="control-row">
+        <span class="control-label">Зум камеры</span>
+        <input type="range" id="rangeZoom" min="100" max="300" value="100" step="10" />
+        <span class="control-val" id="valZoom">1.0×</span>
+      </div>
+
+      <div class="control-row">
+        <span class="control-label">Цвет линий</span>
+        <div class="swatches" id="colorSwatches">
+          <button class="swatch active" data-color="#ff2d2d" style="background:#ff2d2d" title="Красный (лучше видно поверх карандаша)"></button>
+          <button class="swatch" data-color="#000000" style="background:#111111" title="Чёрный"></button>
+          <button class="swatch" data-color="#00e676" style="background:#00e676" title="Зелёный"></button>
+          <button class="swatch" data-color="#00b0ff" style="background:#00b0ff" title="Голубой"></button>
+          <button class="swatch" data-color="#ffffff" style="background:#ffffff" title="Белый"></button>
+        </div>
+      </div>
+
+      <div class="chip-row">
+        <button class="chip" id="btnBold">Жирнее</button>
+        <button class="chip" id="btnRotate">Повернуть 90°</button>
+        <button class="chip" id="btnFlip">Зеркало</button>
+        <button class="chip" id="btnSeedHandles">Поправить углы</button>
+        <button class="chip" id="btnReset">Перезахват</button>
+        <button class="chip primary" id="btnUpload">+ Своё фото</button>
+        <input type="file" id="fileInput" accept="image/*" hidden />
+      </div>
+    </div>
+  </section>
+
+  <!-- Start Screen -->
+  <div id="startOverlay">
+    <div class="start-card">
+      <div class="start-badge">Без ARCore · 60 FPS · А3</div>
+      <h1>AR Paper Trace</h1>
+      <p class="start-sub">Привязывает контур скелета прямо к твоему листу А3 в реальной перспективе — без дрейфа и подписок.</p>
+      <ol class="steps-list">
+        <li><span class="step-num">1</span><span>Поставь <b>4 жирные чёрные точки/квадрата</b> (~1.5 см) по углам листа А3 (маркером, карандашом или чёрным скотчем).</span></li>
+        <li><span class="step-num">2</span><span>Наведи камеру на лист — скелет сам «прилипнет» к бумаге в точной перспективе.</span></li>
+        <li><span class="step-num">3</span><span>Если рука закроет один угол, трекер удержит контур по оставшимся 3 меткам.</span></li>
+      </ol>
+      <div class="start-actions">
+        <button class="btn-primary" id="btnStartCam" type="button">Запустить камеру</button>
+        <button class="btn-secondary" id="btnStartDemo" type="button">Тест в демо-режиме (без камеры)</button>
+      </div>
+      <div id="camError"></div>
+    </div>
+  </div>
+
+  <!-- Help Modal -->
+  <div id="helpModal">
+    <div class="start-card">
+      <div class="diagram-a3">
+        <span class="diagram-dot tl"></span>
+        <span class="diagram-dot tr"></span>
+        <span class="diagram-dot bl"></span>
+        <span class="diagram-dot br"></span>
+        Лист А3
+      </div>
+      <h1>Как закрепить идеально</h1>
+      <ol class="steps-list">
+        <li><span class="step-num">1</span><span><b>4 Метки (лучший режим):</b> нарисуй 4 тёмных кружка 1–1.5 см с отступом ~1.5 см от углов А3. Белый фон вокруг точек должен быть чистым.</span></li>
+        <li><span class="step-num">2</span><span><b>Лист А3:</b> работает без меток, если белый лист лежит на тёмном столе целиком в кадре.</span></li>
+        <li><span class="step-num">3</span><span><b>Вручную (штатив):</b> перетащи 4 зелёные точки на углы листа — картинка ляжет в точную перспективу даже сбоку.</span></li>
+      </ol>
+      <button class="btn-primary" id="btnCloseHelp" type="button">Понятно</button>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

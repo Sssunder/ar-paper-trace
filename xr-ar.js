@@ -32,6 +32,8 @@ const rngScale = document.getElementById('rngScale');
 const valScale = document.getElementById('valScale');
 const rngYaw = document.getElementById('rngYaw');
 const valYaw = document.getElementById('valYaw');
+const btnYawMinus = document.getElementById('btnYawMinus');
+const btnYawPlus = document.getElementById('btnYawPlus');
 const swatches = document.getElementById('swatches');
 const btnBold = document.getElementById('btnBold');
 const btnFrame = document.getElementById('btnFrame');
@@ -46,9 +48,9 @@ xrOverlay.addEventListener('beforexrselect', (e) => {
   e.preventDefault();
 });
 
-// State
+// State (default tuned for physical A4: 21.0 x 29.7 cm)
 const st = {
-  format: 'A3',
+  format: 'A4',
   scale: 1.0,
   opacity: 0.85,
   yawDeg: 0,
@@ -194,10 +196,25 @@ function uploadTextureToGL() {
   gl.bindTexture(gl.TEXTURE_2D, st.tex);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, st.texCanvas);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+  // WebGL2 supports NPOT mipmaps + anisotropic filtering -> razor-sharp lines at tilted angles on A4!
+  const isWebGL2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
+  if (isWebGL2) {
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    const aniso =
+      gl.getExtension('EXT_texture_filter_anisotropic') ||
+      gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+    if (aniso) {
+      const maxAniso = gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 4;
+      gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(maxAniso, 8));
+    }
+  } else {
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  }
 }
 
 function initWebGL(gl) {
@@ -220,14 +237,20 @@ function initWebGL(gl) {
     uniform vec4 uFrameColor;
     varying vec2 vUv;
     void main() {
-      // Crisp border outline around the exact A3/A4 paper rectangle
+      // Crisp A4/A3 border + bold L-shaped corner guides for exact alignment with paper corners
       float bx = min(vUv.x, 1.0 - vUv.x);
       float by = min(vUv.y, 1.0 - vUv.y);
-      float border = step(bx, 0.008) + step(by, 0.006);
+      float thinEdge = max(step(bx, 0.005), step(by, 0.0036));
+      float cornerZone = step(bx, 0.08) * step(by, 0.06);
+      float boldCorner = cornerZone * max(step(bx, 0.014), step(by, 0.010));
       vec4 texCol = texture2D(uTex, vUv);
 
-      if (uFrameMode > 0.5 && border > 0.5) {
-        gl_FragColor = uFrameColor;
+      if (uFrameMode > 0.5 && boldCorner > 0.5) {
+        gl_FragColor = vec4(uFrameColor.rgb, 1.0);
+        return;
+      }
+      if (uFrameMode > 0.5 && thinEdge > 0.5) {
+        gl_FragColor = vec4(uFrameColor.rgb, uFrameColor.a * 0.55);
         return;
       }
       if (texCol.a < 0.03) discard;
@@ -345,12 +368,13 @@ function onXRFrame(time, frame) {
   }
 
   // Track table plane via ARCore hit-test when not yet placed
+  let freshHitResult = null;
   if (!st.placed && st.hitTestSource) {
     const hits = frame.getHitTestResults(st.hitTestSource);
     if (hits.length > 0) {
       const hitPose = hits[0].getPose(st.refSpace);
       if (hitPose) {
-        st.latestHitResult = hits[0];
+        freshHitResult = hits[0];
         st.latestHitMatrix = extractHorizontalMatrix(hitPose.transform.matrix, st.latestViewerYaw);
         led.className = 'led ready';
         statusTxt.textContent = `Плоскость найдена (${st.format})`;
@@ -365,7 +389,8 @@ function onXRFrame(time, frame) {
     }
   }
 
-  // Handle user tap on "Закрепить на листе" inside XR frame so we can create a native ARCore XRAnchor!
+  // Handle user tap on "Закрепить на листе" inside XR frame so we create a native ARCore XRAnchor
+  // strictly on a fresh XRHitTestResult from THIS exact frame!
   if (st.pendingPlaceRequest && st.latestHitMatrix) {
     st.pendingPlaceRequest = false;
     st.placed = true;
@@ -377,9 +402,8 @@ function onXRFrame(time, frame) {
     rngYaw.value = '0';
     valYaw.textContent = '0°';
 
-    // Try native ARCore XRAnchor for drift-free 6-DoF SLAM locking
-    if (st.latestHitResult && typeof st.latestHitResult.createAnchor === 'function') {
-      st.latestHitResult
+    if (freshHitResult && typeof freshHitResult.createAnchor === 'function') {
+      freshHitResult
         .createAnchor()
         .then((anchor) => {
           st.anchor = anchor;
@@ -470,6 +494,12 @@ async function startARCoreSession() {
     controlsSheet.classList.remove('open');
 
     session.addEventListener('end', () => {
+      if (st.hitTestSource) {
+        try { st.hitTestSource.cancel(); } catch {}
+      }
+      if (st.anchor && typeof st.anchor.delete === 'function') {
+        try { st.anchor.delete(); } catch {}
+      }
       st.session = null;
       st.hitTestSource = null;
       st.anchor = null;
@@ -565,10 +595,16 @@ rngScale.addEventListener('input', () => {
   valScale.textContent = `${rngScale.value}%`;
 });
 
-rngYaw.addEventListener('input', () => {
-  st.yawDeg = Number(rngYaw.value);
-  valYaw.textContent = `${st.yawDeg}°`;
-});
+function setYaw(deg) {
+  const clamped = Math.max(-180, Math.min(180, Math.round(deg)));
+  st.yawDeg = clamped;
+  rngYaw.value = String(clamped);
+  valYaw.textContent = `${clamped}°`;
+}
+
+rngYaw.addEventListener('input', () => setYaw(Number(rngYaw.value)));
+btnYawMinus.addEventListener('click', () => setYaw(st.yawDeg - 1));
+btnYawPlus.addEventListener('click', () => setYaw(st.yawDeg + 1));
 
 nudgeBtns.forEach((b) => {
   b.addEventListener('click', () => {

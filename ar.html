@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#0c0e12" />
-  <title>ARCore 3D-Якорь — Скелет на А3/А4</title>
+  <title>ARCore 3D-Якорь — Скелет на А4</title>
   <style>
     :root {
       --bg: #0c0e12;
@@ -469,13 +469,13 @@
   <!-- Start Screen -->
   <div id="startScreen">
     <div class="card">
-      <div class="badge">Нативный Google ARCore 6-DoF</div>
-      <h1>AR-проектор без точек</h1>
-      <p class="sub">Использует встроенный 3D-трекинг Google ARCore на твоём телефоне — никаких меток, штативов и подписок.</p>
+      <div class="badge">Нативный Google ARCore · Формат А4</div>
+      <h1>AR-проектор под А4</h1>
+      <p class="sub">Прибивает скелет в реальном размере А4 (21×29.7 см) прямо к листу через Google ARCore — без точек и штатива.</p>
       <ol class="steps">
-        <li><span class="num">1</span><span>Наведи камеру на лист <b>А3 или А4</b> и чуть поводи телефоном (2 сек), чтобы ARCore поймал плоскость стола.</span></li>
-        <li><span class="num">2</span><span>Нажми <b>«Закрепить на листе»</b> — скелет в точном физическом размере А3/А4 намертво прибьётся к бумаге.</span></li>
-        <li><span class="num">3</span><span>Свободно двигай телефон и приближай к мелким костям — картинка останется на месте.</span></li>
+        <li><span class="num">1</span><span>Наведи камеру на лист <b>А4</b> и чуть поводи телефоном (2 сек), пока ARCore поймает стол.</span></li>
+        <li><span class="num">2</span><span>Нажми <b>«Закрепить на листе»</b> — скелет в точном размере А4 намертво прибьётся в 3D.</span></li>
+        <li><span class="num">3</span><span>Подровняй края стрелками (±2 мм) и поворотом (±1°), нажми 🔒 и спокойно обводи.</span></li>
       </ol>
       <button class="btn-primary" id="btnEnterAr" type="button">Запустить ARCore 3D-якорь</button>
       <a class="btn-link" href="./index.html">← Запасной режим без ARCore</a>
@@ -501,8 +501,8 @@
     <!-- Before placement -->
     <div id="placeBar">
       <div class="format-row">
-        <button class="fmt-btn active" data-fmt="A3" type="button">А3 (29.7×42 см)</button>
-        <button class="fmt-btn" data-fmt="A4" type="button">А4 (21×29.7 см)</button>
+        <button class="fmt-btn active" data-fmt="A4" type="button">А4 (21×29.7 см)</button>
+        <button class="fmt-btn" data-fmt="A3" type="button">А3 (29.7×42 см)</button>
       </div>
       <button class="btn-place" id="btnPlace" type="button" disabled>Ищу поверхность стола…</button>
     </div>
@@ -511,7 +511,7 @@
     <div id="controlsSheet">
       <div class="sheet-head">
         <div class="head-chips">
-          <button class="chip" id="btnFmtToggle" type="button">Формат: А3</button>
+          <button class="chip" id="btnFmtToggle" type="button">Формат: А4</button>
           <button class="chip danger" id="btnReplace" type="button">Переставить</button>
         </div>
         <button class="icon-btn" id="btnCollapse" type="button" style="width:34px;height:34px;border-radius:10px;font-size:14px;">▾</button>
@@ -526,23 +526,25 @@
 
         <div class="row">
           <span class="lbl">Масштаб</span>
-          <input type="range" id="rngScale" min="50" max="150" value="100" />
+          <input type="range" id="rngScale" min="60" max="140" value="100" />
           <span class="val" id="valScale">100%</span>
         </div>
 
         <div class="row">
           <span class="lbl">Поворот</span>
+          <button class="nudge-btn" id="btnYawMinus" type="button">−1°</button>
           <input type="range" id="rngYaw" min="-180" max="180" value="0" />
+          <button class="nudge-btn" id="btnYawPlus" type="button">+1°</button>
           <span class="val" id="valYaw">0°</span>
         </div>
 
         <div class="row">
-          <span class="lbl">Сдвиг (3 мм)</span>
+          <span class="lbl">Сдвиг (2 мм)</span>
           <div class="nudge-group">
-            <button class="nudge-btn" data-dx="-0.003" data-dz="0" type="button">←</button>
-            <button class="nudge-btn" data-dx="0" data-dz="-0.003" type="button">↑</button>
-            <button class="nudge-btn" data-dx="0" data-dz="0.003" type="button">↓</button>
-            <button class="nudge-btn" data-dx="0.003" data-dz="0" type="button">→</button>
+            <button class="nudge-btn" data-dx="-0.002" data-dz="0" type="button">←</button>
+            <button class="nudge-btn" data-dx="0" data-dz="-0.002" type="button">↑</button>
+            <button class="nudge-btn" data-dx="0" data-dz="0.002" type="button">↓</button>
+            <button class="nudge-btn" data-dx="0.002" data-dz="0" type="button">→</button>
             <button class="chip" id="btnCenterNudge" type="button">0</button>
           </div>
         </div>
@@ -568,6 +570,6 @@
     </div>
   </div>
 
-  <script type="module" src="./xr-ar.js?v=1"></script>
+  <script type="module" src="./xr-ar.js?v=2"></script>
 </body>
 </html>

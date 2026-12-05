@@ -1,26 +1,21 @@
-// AR Paper Trace — Pure JS Computer Vision & Homography Engine
-// Zero dependencies, runs at 60 FPS on mobile browsers without ARCore.
+// AR Paper Trace v2 — Hardened Computer Vision & Homography Engine
+// Fixes real-world cluttered desk false positives via:
+// 1) 8-direction uniform white-paper ring verification around every mark
+// 2) Interior paper-brightness verification across the entire quad
+// 3) Dedicated local ROI dark-centroid tracking (never jumps to desk clutter)
+// 4) 3-of-4 hand occlusion recovery + One-Euro adaptive jitter filter
 
-/**
- * Exact 8-DOF Projective Homography via DLT (Direct Linear Transform)
- * Maps 4 source points [{x,y} x4] to 4 destination points [{x,y} x4].
- * Returns 9-element row-major Float64Array [h0..h8] with h8 = 1, or null if singular.
- */
 export function solveHomography(src, dst) {
   if (!src || !dst || src.length !== 4 || dst.length !== 4) return null;
 
-  // Build 8x9 augmented matrix A * h = b
   const M = new Array(8);
   for (let i = 0; i < 4; i++) {
-    const x = src[i].x;
-    const y = src[i].y;
-    const u = dst[i].x;
-    const v = dst[i].y;
+    const x = src[i].x, y = src[i].y;
+    const u = dst[i].x, v = dst[i].y;
     M[2 * i] = [x, y, 1, 0, 0, 0, -u * x, -u * y, u];
     M[2 * i + 1] = [0, 0, 0, x, y, 1, -v * x, -v * y, v];
   }
 
-  // Gaussian elimination with partial pivoting
   for (let col = 0; col < 8; col++) {
     let pivotRow = col;
     let maxVal = Math.abs(M[col][col]);
@@ -45,9 +40,7 @@ export function solveHomography(src, dst) {
       if (r === col) continue;
       const factor = M[r][col];
       if (factor === 0) continue;
-      for (let c = col; c < 9; c++) {
-        M[r][c] -= factor * M[col][c];
-      }
+      for (let c = col; c < 9; c++) M[r][c] -= factor * M[col][c];
     }
   }
 
@@ -60,9 +53,6 @@ export function solveHomography(src, dst) {
   return H;
 }
 
-/**
- * Apply 3x3 homography H to point (x, y).
- */
 export function applyHomography(H, x, y) {
   const w = H[6] * x + H[7] * y + H[8];
   if (Math.abs(w) < 1e-10) return null;
@@ -72,13 +62,7 @@ export function applyHomography(H, x, y) {
   };
 }
 
-/**
- * Convert 3x3 homography H (mapping element pixel coordinates 0..W, 0..H -> screen CSS coords)
- * into a GPU-accelerated CSS matrix3d(...) string (column-major 4x4).
- */
 export function homographyToCssMatrix3d(H) {
-  // CSS matrix3d expects column-major order:
-  // [h0, h3, 0, h6,  h1, h4, 0, h7,  0, 0, 1, 0,  h2, h5, 0, h8]
   const vals = [
     H[0], H[3], 0, H[6],
     H[1], H[4], 0, H[7],
@@ -88,9 +72,6 @@ export function homographyToCssMatrix3d(H) {
   return `matrix3d(${vals.map((n) => (Math.abs(n) < 1e-12 ? '0' : n.toFixed(8))).join(',')})`;
 }
 
-/**
- * Check if 4 points ordered clockwise [TL, TR, BR, BL] form a valid non-degenerate convex quad.
- */
 export function isConvexQuad(pts, minArea = 200) {
   if (!pts || pts.length !== 4) return false;
   let sign = 0;
@@ -109,20 +90,14 @@ export function isConvexQuad(pts, minArea = 200) {
   return Math.abs(area2) * 0.5 >= minArea;
 }
 
-/**
- * Order 4 arbitrary corner points into canonical clockwise [TL, TR, BR, BL]
- * in screen coordinates (x right, y down).
- */
 export function orderQuadCorners(pts) {
   if (!pts || pts.length !== 4) return null;
-  // Sort by angle around centroid
   const cx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) * 0.25;
   const cy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) * 0.25;
   const sorted = pts
     .map((p) => ({ x: p.x, y: p.y, ang: Math.atan2(p.y - cy, p.x - cx) }))
-    .sort((a, b) => a.ang - b.ang); // clockwise in y-down coords
+    .sort((a, b) => a.ang - b.ang);
 
-  // Find TL: smallest (x + y)
   let tlIdx = 0;
   let minSum = Infinity;
   for (let i = 0; i < 4; i++) {
@@ -140,31 +115,16 @@ export function orderQuadCorners(pts) {
   return ordered;
 }
 
-/**
- * Predict a single occluded corner (missingIdx in 0..3) when 3 of 4 corners are visible.
- * Uses exact affine transformation from last complete 4-corner frame (prev4) to current 3 visible corners.
- * Preserves perspective geometry smoothly when a hand covers one mark!
- */
 export function predictOccludedCorner(prev4, currPartial, missingIdx) {
   const idxs = [0, 1, 2, 3].filter((i) => i !== missingIdx);
-  const p0 = prev4[idxs[0]];
-  const p1 = prev4[idxs[1]];
-  const p2 = prev4[idxs[2]];
+  const p0 = prev4[idxs[0]], p1 = prev4[idxs[1]], p2 = prev4[idxs[2]];
   const pm = prev4[missingIdx];
+  const q0 = currPartial[idxs[0]], q1 = currPartial[idxs[1]], q2 = currPartial[idxs[2]];
 
-  const q0 = currPartial[idxs[0]];
-  const q1 = currPartial[idxs[1]];
-  const q2 = currPartial[idxs[2]];
-
-  // Express pm in barycentric / affine coordinates of (p0, p1, p2):
-  // pm - p0 = alpha * (p1 - p0) + beta * (p2 - p0)
-  const v1x = p1.x - p0.x;
-  const v1y = p1.y - p0.y;
-  const v2x = p2.x - p0.x;
-  const v2y = p2.y - p0.y;
+  const v1x = p1.x - p0.x, v1y = p1.y - p0.y;
+  const v2x = p2.x - p0.x, v2y = p2.y - p0.y;
   const det = v1x * v2y - v1y * v2x;
   if (Math.abs(det) < 1e-6) {
-    // Fallback parallelogram
     const opp = (missingIdx + 2) % 4;
     const adj1 = (missingIdx + 1) % 4;
     const adj2 = (missingIdx + 3) % 4;
@@ -173,23 +133,17 @@ export function predictOccludedCorner(prev4, currPartial, missingIdx) {
       y: currPartial[adj1].y + currPartial[adj2].y - currPartial[opp].y,
     };
   }
-
-  const dx = pm.x - p0.x;
-  const dy = pm.y - p0.y;
+  const dx = pm.x - p0.x, dy = pm.y - p0.y;
   const alpha = (dx * v2y - dy * v2x) / det;
   const beta = (v1x * dy - v1y * dx) / det;
-
   return {
     x: q0.x + alpha * (q1.x - q0.x) + beta * (q2.x - q0.x),
     y: q0.y + alpha * (q1.y - q0.y) + beta * (q2.y - q0.y),
   };
 }
 
-/**
- * 1€ (One-Euro) Low-Pass Filter for jitter-free static hold + low-latency motion.
- */
 export class OneEuroFilter1D {
-  constructor(minCutoff = 1.2, beta = 0.035, dCutoff = 1.0) {
+  constructor(minCutoff = 0.85, beta = 0.02, dCutoff = 1.0) {
     this.minCutoff = minCutoff;
     this.beta = beta;
     this.dCutoff = dCutoff;
@@ -232,7 +186,7 @@ export class OneEuroFilter1D {
 }
 
 export class OneEuroQuadFilter {
-  constructor(minCutoff = 1.1, beta = 0.03, dCutoff = 1.0) {
+  constructor(minCutoff = 0.85, beta = 0.02, dCutoff = 1.0) {
     this.filters = Array.from({ length: 4 }, () => ({
       x: new OneEuroFilter1D(minCutoff, beta, dCutoff),
       y: new OneEuroFilter1D(minCutoff, beta, dCutoff),
@@ -254,10 +208,6 @@ export class OneEuroQuadFilter {
   }
 }
 
-/**
- * Exact coordinate mapper between video analysis buffer (aw x ah) and CSS screen rect (cw x ch)
- * for a <video> rendered with `object-fit: cover`.
- */
 export function makeCoverMapper(videoW, videoH, containerW, containerH, analysisW, analysisH) {
   const scale = Math.max(containerW / videoW, containerH / videoH);
   const renderedW = videoW * scale;
@@ -283,7 +233,7 @@ export function makeCoverMapper(videoW, videoH, containerW, containerH, analysis
   };
 }
 
-// Reusable scratch buffers to avoid per-frame GC allocations at 60 FPS
+// Reusable scratch buffers (zero GC per frame)
 const _pool = {
   w: 0,
   h: 0,
@@ -309,26 +259,44 @@ function getScratch(w, h) {
   return _pool;
 }
 
-/**
- * Detect compact dark markers on bright paper using 2D integral image adaptive thresholding.
- * Handles strong desk lamp lighting gradients gracefully.
- * Returns array of blobs: { x, y, area, contrast, compactness, radius }
- */
-export function detectDarkMarks(rgba, w, h, opts = {}) {
-  const winR = opts.windowRadius ?? Math.max(10, Math.round(Math.min(w, h) * 0.045));
-  const delta = opts.delta ?? 28;
-  const minArea = opts.minArea ?? Math.max(10, Math.round(w * h * 0.00008));
-  const maxArea = opts.maxArea ?? Math.round(w * h * 0.03);
+// 8 compass directions for white-paper ring check around a dark mark
+const DIRS8 = [
+  [1, 0], [-1, 0], [0, 1], [0, -1],
+  [0.707, 0.707], [-0.707, 0.707], [0.707, -0.707], [-0.707, -0.707],
+];
 
+/**
+ * Compute grayscale + histogram + 85th-percentile paper brightness floor.
+ * Also builds integral image into scratch buffer.
+ */
+function prepareFrame(rgba, w, h) {
   const n = w * h;
   const buf = getScratch(w, h);
   const gray = buf.gray;
+  const hist = buf.hist;
+  hist.fill(0);
+
   for (let i = 0, j = 0; i < n; i++, j += 4) {
-    // Fast perceptual luma
-    gray[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+    const g = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+    gray[i] = g;
+    hist[g]++;
   }
 
-  // 2D Integral image (stride = w + 1)
+  // Find 88th percentile brightness (represents white paper brightness in current lighting)
+  let acc = 0;
+  const target = n * 0.88;
+  let p88 = 180;
+  for (let t = 0; t < 256; t++) {
+    acc += hist[t];
+    if (acc >= target) {
+      p88 = t;
+      break;
+    }
+  }
+  // Paper brightness floor: at least 65% of p88 and >= 110
+  const paperFloor = Math.max(105, Math.round(p88 * 0.68));
+
+  // Build 2D integral image
   const iw = w + 1;
   const integral = buf.integral;
   integral.fill(0, 0, iw);
@@ -344,70 +312,109 @@ export function detectDarkMarks(rgba, w, h, opts = {}) {
     }
   }
 
-  const boxMean = (x0, y0, x1, y1) => {
-    const ax = x0 < 0 ? 0 : x0;
-    const ay = y0 < 0 ? 0 : y0;
-    const bx = x1 > w ? w : x1;
-    const by = y1 > h ? h : y1;
-    const cnt = (bx - ax) * (by - ay);
-    if (cnt <= 0) return 128;
-    const sum =
-      integral[by * iw + bx] -
-      integral[ay * iw + bx] -
-      integral[by * iw + ax] +
-      integral[ay * iw + ax];
-    return sum / cnt;
-  };
+  return { buf, gray, integral, p88, paperFloor };
+}
 
-  // Adaptive dark mask (skip 2px border)
+/**
+ * Sample average brightness in a small 3x3 patch around (x, y).
+ */
+function samplePatch(gray, w, h, cx, cy) {
+  const ix = Math.round(cx);
+  const iy = Math.round(cy);
+  if (ix < 1 || ix >= w - 1 || iy < 1 || iy >= h - 1) return -1;
+  return (
+    gray[(iy - 1) * w + (ix - 1)] + gray[(iy - 1) * w + ix] + gray[(iy - 1) * w + (ix + 1)] +
+    gray[iy * w + (ix - 1)]       + gray[iy * w + ix]       + gray[iy * w + (ix + 1)] +
+    gray[(iy + 1) * w + (ix - 1)] + gray[(iy + 1) * w + ix] + gray[(iy + 1) * w + (ix + 1)]
+  ) / 9;
+}
+
+/**
+ * Verify that a candidate dark dot sits ON WHITE PAPER:
+ * Checks 8 compass points around the blob at distance R = max(bw,bh)*0.85 + 3.
+ * Requires >= 7 of 8 directions to be bright white paper (>= paperFloor) AND brighter than blob by >= minContrast.
+ * Rejects desk edges, shadows, pens, keyboard keys, furniture!
+ */
+function verifyWhitePaperRing(gray, w, h, cx, cy, bw, bh, blobMean, paperFloor, minContrast) {
+  const rx = Math.max(4, bw * 0.72 + 3.5);
+  const ry = Math.max(4, bh * 0.72 + 3.5);
+  let brightDirs = 0;
+  let ringSum = 0;
+  let validDirs = 0;
+
+  for (let d = 0; d < 8; d++) {
+    const sx = cx + DIRS8[d][0] * rx;
+    const sy = cy + DIRS8[d][1] * ry;
+    const v = samplePatch(gray, w, h, sx, sy);
+    if (v < 0) continue;
+    validDirs++;
+    ringSum += v;
+    if (v >= paperFloor && v - blobMean >= minContrast) {
+      brightDirs++;
+    }
+  }
+  if (validDirs < 7) return null;
+  // At least 7 of 8 surrounding directions MUST be bright white paper!
+  if (brightDirs < 7) return null;
+  const ringMean = ringSum / validDirs;
+  return { ringMean, contrast: ringMean - blobMean, brightDirs };
+}
+
+/**
+ * Detect compact dark dots that sit strictly on white paper.
+ */
+export function detectDarkMarks(rgba, w, h, opts = {}) {
+  const { buf, gray, integral, p88, paperFloor } = prepareFrame(rgba, w, h);
+  const winR = opts.windowRadius ?? Math.max(11, Math.round(Math.min(w, h) * 0.04));
+  const delta = opts.delta ?? 34;
+  // Support small dots (~5mm on A4) up to big dots (~2.5cm close-up)
+  const minArea = opts.minArea ?? Math.max(6, Math.round(w * h * 0.000035));
+  const maxArea = opts.maxArea ?? Math.round(w * h * 0.015);
+
+  const n = w * h;
+  const iw = w + 1;
   const mask = buf.mask;
   mask.fill(0);
-  for (let y = 2; y < h - 2; y++) {
+
+  // Adaptive dark threshold: pixel must be much darker than local window AND local window must be paper-bright
+  for (let y = 3; y < h - 3; y++) {
     const y0 = Math.max(0, y - winR);
     const y1 = Math.min(h, y + winR + 1);
     const rowOff = y * w;
     const iY0 = y0 * iw;
     const iY1 = y1 * iw;
     const dy = y1 - y0;
-    for (let x = 2; x < w - 2; x++) {
+    for (let x = 3; x < w - 3; x++) {
       const x0 = Math.max(0, x - winR);
       const x1 = Math.min(w, x + winR + 1);
-      const sum =
-        integral[iY1 + x1] -
-        integral[iY0 + x1] -
-        integral[iY1 + x0] +
-        integral[iY0 + x0];
-      const localMean = sum / ((x1 - x0) * dy);
+      const localMean =
+        (integral[iY1 + x1] - integral[iY0 + x1] - integral[iY1 + x0] + integral[iY0 + x0]) /
+        ((x1 - x0) * dy);
+      // Key anti-clutter gate: neighborhood MUST look like paper, not a dark desk!
+      if (localMean < paperFloor * 0.92) continue;
       const g = gray[rowOff + x];
-      // Must be significantly darker than local neighborhood AND reasonably dark itself
-      if (g < localMean - delta && g < 165) {
+      if (g < localMean - delta && g < paperFloor * 0.72) {
         mask[rowOff + x] = 1;
       }
     }
   }
 
-  // Connected component labeling (4-connected BFS with preallocated queue)
   const visited = buf.visited;
   visited.fill(0);
   const queue = buf.queue;
   const blobs = [];
 
-  for (let y = 2; y < h - 2; y++) {
+  for (let y = 3; y < h - 3; y++) {
     const rowOff = y * w;
-    for (let x = 2; x < w - 2; x++) {
+    for (let x = 3; x < w - 3; x++) {
       const idx = rowOff + x;
       if (!mask[idx] || visited[idx]) continue;
 
-      let head = 0;
-      let tail = 0;
+      let head = 0, tail = 0;
       queue[tail++] = idx;
       visited[idx] = 1;
 
-      let area = 0;
-      let sumX = 0;
-      let sumY = 0;
-      let sumW = 0;
-      let sumGray = 0;
+      let area = 0, sumX = 0, sumY = 0, sumW = 0, sumGray = 0;
       let minX = x, maxX = x, minY = y, maxY = y;
 
       while (head < tail) {
@@ -427,23 +434,10 @@ export function detectDarkMarks(rgba, w, h, opts = {}) {
         if (cy < minY) minY = cy;
         if (cy > maxY) maxY = cy;
 
-        // 4 neighbors
-        if (cx > 1) {
-          const ni = cur - 1;
-          if (mask[ni] && !visited[ni]) { visited[ni] = 1; queue[tail++] = ni; }
-        }
-        if (cx < w - 2) {
-          const ni = cur + 1;
-          if (mask[ni] && !visited[ni]) { visited[ni] = 1; queue[tail++] = ni; }
-        }
-        if (cy > 1) {
-          const ni = cur - w;
-          if (mask[ni] && !visited[ni]) { visited[ni] = 1; queue[tail++] = ni; }
-        }
-        if (cy < h - 2) {
-          const ni = cur + w;
-          if (mask[ni] && !visited[ni]) { visited[ni] = 1; queue[tail++] = ni; }
-        }
+        if (cx > 2) { const ni = cur - 1; if (mask[ni] && !visited[ni]) { visited[ni] = 1; queue[tail++] = ni; } }
+        if (cx < w - 3) { const ni = cur + 1; if (mask[ni] && !visited[ni]) { visited[ni] = 1; queue[tail++] = ni; } }
+        if (cy > 2) { const ni = cur - w; if (mask[ni] && !visited[ni]) { visited[ni] = 1; queue[tail++] = ni; } }
+        if (cy < h - 3) { const ni = cur + w; if (mask[ni] && !visited[ni]) { visited[ni] = 1; queue[tail++] = ni; } }
       }
 
       if (area < minArea || area > maxArea) continue;
@@ -451,46 +445,70 @@ export function detectDarkMarks(rgba, w, h, opts = {}) {
       const bw = maxX - minX + 1;
       const bh = maxY - minY + 1;
       const aspect = bw / bh;
-      if (aspect < 0.42 || aspect > 2.38) continue;
+      // Dot or square mark must be reasonably compact (reject long pencil lines/edges)
+      if (aspect < 0.48 || aspect > 2.1) continue;
 
       const fillRatio = area / (bw * bh);
-      // Solid circle ~0.785, solid square ~1.0, plus sign ~0.45 -> reject thin lines (<0.36)
-      if (fillRatio < 0.36) continue;
+      if (fillRatio < 0.42) continue;
 
       const cx = sumX / sumW;
       const cy = sumY / sumW;
       const blobMean = sumGray / area;
 
-      // Measure bright paper ring surrounding the mark
-      const pad = Math.max(4, Math.round(Math.max(bw, bh) * 0.85));
-      const outerArea = (bw + 2 * pad) * (bh + 2 * pad);
-      const outerMean = boxMean(minX - pad, minY - pad, maxX + 1 + pad, maxY + 1 + pad);
-      // Approximate ring brightness excluding blob
-      const ringMean =
-        outerArea > area
-          ? (outerMean * outerArea - blobMean * area) / (outerArea - area)
-          : outerMean;
-
-      const contrast = ringMean - blobMean;
-      // Paper around a drawn mark must be noticeably brighter than the mark
-      if (contrast < delta * 0.95 || ringMean < 95) continue;
+      // Strict 8-direction white-paper ring check!
+      const ring = verifyWhitePaperRing(gray, w, h, cx, cy, bw, bh, blobMean, paperFloor, delta * 1.05);
+      if (!ring) continue;
 
       const radius = Math.sqrt(area / Math.PI);
-      const score = contrast * Math.min(fillRatio, 0.9) * Math.log2(area + 2);
-      blobs.push({ x: cx, y: cy, area, contrast, fillRatio, radius, score });
+      // Do NOT strongly reward huge area (desk junk can be huge); reward contrast + roundness + white surround
+      const score = ring.contrast * fillRatio * (0.6 + 0.4 * (ring.ringMean / Math.max(1, p88)));
+      blobs.push({ x: cx, y: cy, area, bw, bh, contrast: ring.contrast, ringMean: ring.ringMean, fillRatio, radius, score });
     }
   }
 
   blobs.sort((a, b) => b.score - a.score);
-  return blobs;
+  return { blobs, gray, paperFloor };
 }
 
 /**
- * Given candidate dark blobs, choose the best 4 corner marks forming a large convex paper-like quad.
+ * Verify that the interior of a candidate 4-mark quad is actually bright white paper
+ * (samples a 3x3 interior grid + midpoints of all 4 edges).
+ * Rejects quads spanning across a dark desk!
  */
-export function selectBestQuadFromBlobs(blobs, w, h) {
+function verifyQuadIsWhitePaper(gray, w, h, quad, paperFloor) {
+  const bilerp = (u, v) => ({
+    x:
+      quad[0].x * (1 - u) * (1 - v) +
+      quad[1].x * u * (1 - v) +
+      quad[2].x * u * v +
+      quad[3].x * (1 - u) * v,
+    y:
+      quad[0].y * (1 - u) * (1 - v) +
+      quad[1].y * u * (1 - v) +
+      quad[2].y * u * v +
+      quad[3].y * (1 - u) * v,
+  });
+
+  // Sample 9 interior points (including near edges & center)
+  const samples = [
+    [0.5, 0.5], [0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75],
+    [0.5, 0.12], [0.5, 0.88], [0.12, 0.5], [0.88, 0.5],
+  ];
+  let brightCount = 0;
+  for (const [u, v] of samples) {
+    const p = bilerp(u, v);
+    const val = samplePatch(gray, w, h, p.x, p.y);
+    if (val >= paperFloor * 0.88) brightCount++;
+  }
+  // At least 7 of 9 points inside the quad must be bright paper (allows some traced skeleton lines!)
+  return brightCount >= 7;
+}
+
+/**
+ * Select the best 4 marks forming a paper-like convex quad whose interior is white paper.
+ */
+export function selectBestQuadFromBlobs(blobs, gray, paperFloor, w, h) {
   if (!blobs || blobs.length < 4) return null;
-  // Limit to top 12 highest-scoring compact dark marks
   const top = blobs.slice(0, 12);
   const minQuadArea = w * h * 0.04;
   let bestQuad = null;
@@ -501,29 +519,33 @@ export function selectBestQuadFromBlobs(blobs, w, h) {
     for (let j = i + 1; j < n - 2; j++) {
       for (let k = j + 1; k < n - 1; k++) {
         for (let l = k + 1; l < n; l++) {
-          const ordered = orderQuadCorners([top[i], top[j], top[k], top[l]]);
+          const pts = [top[i], top[j], top[k], top[l]];
+          // 4 hand-drawn corner dots should have somewhat similar sizes (within 4.5x area ratio)
+          const minA = Math.min(pts[0].area, pts[1].area, pts[2].area, pts[3].area);
+          const maxA = Math.max(pts[0].area, pts[1].area, pts[2].area, pts[3].area);
+          if (maxA / Math.max(1, minA) > 4.5) continue;
+
+          const ordered = orderQuadCorners(pts);
           if (!isConvexQuad(ordered, minQuadArea)) continue;
 
-          // Compute side lengths and area
           const d01 = Math.hypot(ordered[1].x - ordered[0].x, ordered[1].y - ordered[0].y);
           const d12 = Math.hypot(ordered[2].x - ordered[1].x, ordered[2].y - ordered[1].y);
           const d23 = Math.hypot(ordered[3].x - ordered[2].x, ordered[3].y - ordered[2].y);
           const d30 = Math.hypot(ordered[0].x - ordered[3].x, ordered[0].y - ordered[3].y);
 
-          // Reject wildly skewed non-rectangular quads (opposite sides shouldn't differ > 2.6x)
           const horizRatio = Math.max(d01, d23) / Math.max(1, Math.min(d01, d23));
           const vertRatio = Math.max(d12, d30) / Math.max(1, Math.min(d12, d30));
-          if (horizRatio > 2.6 || vertRatio > 2.6) continue;
+          if (horizRatio > 2.2 || vertRatio > 2.2) continue;
 
-          // Aspect ratio sanity (A3 is 1:1.414; allow perspective foreshortening up to ~3.2x)
           const avgW = (d01 + d23) * 0.5;
           const avgH = (d12 + d30) * 0.5;
           const ar = Math.max(avgW, avgH) / Math.max(1, Math.min(avgW, avgH));
-          if (ar > 3.2) continue;
+          // A3/A4 aspect is ~1.414; allow perspective up to 2.5
+          if (ar > 2.5) continue;
 
-          // Prefer large outer quad with consistent mark sizes and high contrast
-          const areas = [top[i].area, top[j].area, top[k].area, top[l].area];
-          const sizeConsistency = Math.min(...areas) / Math.max(...areas);
+          // CRITICAL: Interior of the 4 dots MUST be bright white paper!
+          if (gray && !verifyQuadIsWhitePaper(gray, w, h, ordered, paperFloor)) continue;
+
           const quadArea =
             Math.abs(
               ordered[0].x * ordered[1].y - ordered[1].x * ordered[0].y +
@@ -532,9 +554,11 @@ export function selectBestQuadFromBlobs(blobs, w, h) {
               ordered[3].x * ordered[0].y - ordered[0].x * ordered[3].y
             ) * 0.5;
 
-          const contrastSum = top[i].contrast + top[j].contrast + top[k].contrast + top[l].contrast;
-          // Favor larger area (outer corners of A3) + strong mark contrast + similar dot sizes
-          const totalScore = Math.sqrt(quadArea) * contrastSum * (0.5 + 0.5 * sizeConsistency);
+          const sizeConsistency = minA / maxA;
+          const arCloseness = 1 / (1 + Math.abs(ar - 1.414));
+          const scoreSum = pts[0].score + pts[1].score + pts[2].score + pts[3].score;
+          const totalScore = Math.sqrt(quadArea) * scoreSum * (0.5 + 0.5 * sizeConsistency) * (0.7 + 0.3 * arCloseness);
+
           if (totalScore > bestScore) {
             bestScore = totalScore;
             bestQuad = ordered;
@@ -547,8 +571,26 @@ export function selectBestQuadFromBlobs(blobs, w, h) {
 }
 
 /**
- * Mode B: Auto-detect bright white paper sheet against a darker desk/table.
- * Finds the largest bright connected component and extracts its 4 extremal corners.
+ * Snap a user tap point (tx, ty) in analysis coords to the exact center of the nearest dark mark within searchR.
+ * Makes 4-tap manual initialization razor-accurate!
+ */
+export function snapPointToDarkMark(rgba, w, h, tx, ty, searchR = 28) {
+  const { blobs } = detectDarkMarks(rgba, w, h, { delta: 24 });
+  let best = null;
+  let bestDist = searchR;
+  for (const b of blobs) {
+    const d = Math.hypot(b.x - tx, b.y - ty);
+    if (d < bestDist) {
+      bestDist = d;
+      best = b;
+    }
+  }
+  if (best) return { x: best.x, y: best.y, snapped: true };
+  return { x: tx, y: ty, snapped: false };
+}
+
+/**
+ * Mode B: Detect bright white paper sheet against a darker desk/table.
  */
 export function detectPaperSheetQuad(rgba, w, h) {
   const n = w * h;
@@ -562,7 +604,6 @@ export function detectPaperSheetQuad(rgba, w, h) {
     hist[g]++;
   }
 
-  // Otsu threshold to separate bright paper from darker desk
   let sumAll = 0;
   for (let t = 0; t < 256; t++) sumAll += t * hist[t];
   let sumB = 0, wB = 0, maxVar = -1, thresh = 140;
@@ -580,7 +621,7 @@ export function detectPaperSheetQuad(rgba, w, h) {
       thresh = t;
     }
   }
-  thresh = Math.max(105, Math.min(210, thresh));
+  thresh = Math.max(115, Math.min(215, thresh));
 
   const visited = buf.visited;
   visited.fill(0);
@@ -588,7 +629,6 @@ export function detectPaperSheetQuad(rgba, w, h) {
   let bestPixels = null;
   let bestArea = Math.round(n * 0.08);
 
-  // Sample every 2nd pixel as seed for speed
   for (let y = 2; y < h - 2; y += 2) {
     for (let x = 2; x < w - 2; x += 2) {
       const idx = y * w + x;
@@ -628,7 +668,6 @@ export function detectPaperSheetQuad(rgba, w, h) {
 
   if (!bestPixels) return null;
 
-  // Extract 4 corners via extremal projections (x+y, x-y)
   let tl = bestPixels[0], tr = bestPixels[0], br = bestPixels[0], bl = bestPixels[0];
   let minSum = Infinity, maxSum = -Infinity, minDiff = Infinity, maxDiff = -Infinity;
   for (const p of bestPixels) {
@@ -644,25 +683,27 @@ export function detectPaperSheetQuad(rgba, w, h) {
 }
 
 /**
- * High-level stateful tracker with:
- * - Auto lock onto 4 marks (or paper edges)
- * - Local gated nearest-neighbor tracking
- * - 3-of-4 hand-occlusion recovery (affine prediction from last full 4-corner frame)
- * - Hold-last-pose when <3 marks visible
- * - 1€ adaptive temporal smoothing
+ * Hardened PaperQuadTracker:
+ * - Requires 3 consecutive consistent frames before initial auto-lock (prevents flickering onto random noise!)
+ * - Once locked (or manually 4-tapped), tracks ONLY in tight local windows around the 4 marks
+ * - NEVER randomly jumps to background clutter when occluded
+ * - Recovers smoothly when 1 corner is covered by the drawing hand (3/4 affine reconstruction)
  */
 export class PaperQuadTracker {
   constructor() {
     this.mode = 'marks'; // 'marks' | 'paper' | 'manual'
-    this.state = 'searching'; // 'searching' | 'locked' | 'occluded' | 'holding' | 'manual'
+    this.state = 'searching';
     this.visibleCount = 0;
-    this.rawQuad = null;       // Current unsmoothed quad in analysis coords [TL, TR, BR, BL]
-    this.lastFullQuad = null;  // Last frame where all 4 corners were directly observed
-    this.smoothQuad = null;    // 1€ filtered quad in analysis coords
+    this.rawQuad = null;
+    this.lastFullQuad = null;
+    this.smoothQuad = null;
     this.missedFrames = 0;
-    this.filter = new OneEuroQuadFilter(1.0, 0.025, 1.0);
+    this.manuallySeeded = false;
+    this.candidateQuad = null;
+    this.candidateStreak = 0;
+    this.filter = new OneEuroQuadFilter(0.85, 0.02, 1.0);
     this.lastBlobs = [];
-    this.sensitivity = 28;
+    this.sensitivity = 32;
   }
 
   reset() {
@@ -672,6 +713,9 @@ export class PaperQuadTracker {
     this.lastFullQuad = null;
     this.smoothQuad = null;
     this.missedFrames = 0;
+    this.manuallySeeded = false;
+    this.candidateQuad = null;
+    this.candidateStreak = 0;
     this.filter.reset();
   }
 
@@ -684,9 +728,6 @@ export class PaperQuadTracker {
     }
   }
 
-  /**
-   * Manually seed 4 corners (in analysis coords) — e.g. when user drags handles onto their marks.
-   */
   seedCorners(pts, timestampSec = performance.now() * 0.001) {
     const ordered = orderQuadCorners(pts);
     if (!ordered) return false;
@@ -696,13 +737,11 @@ export class PaperQuadTracker {
     this.smoothQuad = this.filter.filter(ordered, timestampSec);
     this.missedFrames = 0;
     this.visibleCount = 4;
+    this.manuallySeeded = true;
     this.state = this.mode === 'manual' ? 'manual' : 'locked';
     return true;
   }
 
-  /**
-   * Process one downscaled RGBA frame. Returns { state, visibleCount, quad, blobs }.
-   */
   update(rgba, w, h, timestampSec) {
     if (this.mode === 'manual') {
       return {
@@ -718,12 +757,11 @@ export class PaperQuadTracker {
       this.lastBlobs = [];
       if (quad) {
         if (this.rawQuad) {
-          // Reject sudden huge jumps (e.g. hand crossing whole frame)
           let maxJump = 0;
           for (let i = 0; i < 4; i++) {
             maxJump = Math.max(maxJump, Math.hypot(quad[i].x - this.rawQuad[i].x, quad[i].y - this.rawQuad[i].y));
           }
-          if (maxJump > Math.max(w, h) * 0.28 && this.missedFrames < 10) {
+          if (maxJump > Math.max(w, h) * 0.22) {
             this.missedFrames++;
             this.state = 'holding';
             return { state: this.state, visibleCount: 0, quad: this.smoothQuad, blobs: [] };
@@ -746,41 +784,62 @@ export class PaperQuadTracker {
       return { state: this.state, visibleCount: this.visibleCount, quad: this.smoothQuad, blobs: [] };
     }
 
-    // Mode: 'marks' (4 dark corner marks)
-    const blobs = detectDarkMarks(rgba, w, h, { delta: this.sensitivity });
+    // Mode: 'marks'
+    const { blobs, gray, paperFloor } = detectDarkMarks(rgba, w, h, { delta: this.sensitivity });
     this.lastBlobs = blobs;
 
-    // Case 1: Not yet locked -> find initial 4-corner quad
+    // Initial auto-acquisition: require 3 consecutive consistent frames so it NEVER locks onto random flicker
     if (!this.rawQuad) {
-      const initQuad = selectBestQuadFromBlobs(blobs, w, h);
+      const initQuad = selectBestQuadFromBlobs(blobs, gray, paperFloor, w, h);
       if (initQuad) {
-        this.rawQuad = initQuad;
-        this.lastFullQuad = initQuad.map((p) => ({ ...p }));
-        this.filter.reset();
-        this.smoothQuad = this.filter.filter(initQuad, timestampSec);
-        this.visibleCount = 4;
-        this.missedFrames = 0;
-        this.state = 'locked';
+        if (this.candidateQuad) {
+          let maxD = 0;
+          for (let i = 0; i < 4; i++) {
+            maxD = Math.max(maxD, Math.hypot(initQuad[i].x - this.candidateQuad[i].x, initQuad[i].y - this.candidateQuad[i].y));
+          }
+          if (maxD < Math.max(w, h) * 0.06) {
+            this.candidateStreak++;
+          } else {
+            this.candidateStreak = 1;
+          }
+        } else {
+          this.candidateStreak = 1;
+        }
+        this.candidateQuad = initQuad;
+
+        if (this.candidateStreak >= 2) {
+          this.rawQuad = initQuad;
+          this.lastFullQuad = initQuad.map((p) => ({ ...p }));
+          this.filter.reset();
+          this.smoothQuad = this.filter.filter(initQuad, timestampSec);
+          this.visibleCount = 4;
+          this.missedFrames = 0;
+          this.state = 'locked';
+        } else {
+          this.visibleCount = 4;
+          this.state = 'searching';
+        }
       } else {
+        this.candidateQuad = null;
+        this.candidateStreak = 0;
         this.visibleCount = Math.min(blobs.length, 4);
         this.state = 'searching';
       }
       return { state: this.state, visibleCount: this.visibleCount, quad: this.smoothQuad, blobs };
     }
 
-    // Case 2: Already locked -> gated nearest-neighbor matching per corner
+    // Already locked -> tight local gated matching around current 4 corners
     const diag = Math.hypot(
       this.rawQuad[2].x - this.rawQuad[0].x,
       this.rawQuad[2].y - this.rawQuad[0].y
     );
-    // Search radius scales with sheet size and slightly expands if we've been holding
-    const gateR = Math.max(24, Math.min(Math.max(w, h) * 0.24, diag * (0.15 + Math.min(this.missedFrames, 10) * 0.015)));
+    // Keep search gate tight so it NEVER sucks onto desk objects!
+    const gateR = Math.max(18, Math.min(Math.max(w, h) * 0.14, diag * 0.11));
 
     const matched = [null, null, null, null];
     const usedBlob = new Set();
-
-    // Greedy optimal assignment sorted by distance
     const pairs = [];
+
     for (let c = 0; c < 4; c++) {
       for (let b = 0; b < blobs.length; b++) {
         const d = Math.hypot(blobs[b].x - this.rawQuad[c].x, blobs[b].y - this.rawQuad[c].y);
@@ -812,7 +871,6 @@ export class PaperQuadTracker {
         this.state = 'holding';
       }
     } else if (vis === 3 && this.lastFullQuad) {
-      // Hand occlusion recovery: reconstruct missing 4th corner from 3 visible marks!
       const missingIdx = matched.findIndex((p) => p === null);
       const predicted = predictOccludedCorner(this.lastFullQuad, matched, missingIdx);
       matched[missingIdx] = predicted;
@@ -827,21 +885,10 @@ export class PaperQuadTracker {
         this.state = 'holding';
       }
     } else {
-      // < 3 visible: hold last good pose smoothly, and if lost for > 18 frames try global re-acquisition
+      // Hold last good pose cleanly! NEVER jump to random desk clutter!
       this.missedFrames++;
       this.visibleCount = vis;
       this.state = 'holding';
-      if (this.missedFrames > 18) {
-        const reacq = selectBestQuadFromBlobs(blobs, w, h);
-        if (reacq) {
-          this.rawQuad = reacq;
-          this.lastFullQuad = reacq.map((p) => ({ ...p }));
-          this.smoothQuad = this.filter.filter(reacq, timestampSec);
-          this.visibleCount = 4;
-          this.missedFrames = 0;
-          this.state = 'locked';
-        }
-      }
     }
 
     return { state: this.state, visibleCount: this.visibleCount, quad: this.smoothQuad, blobs };

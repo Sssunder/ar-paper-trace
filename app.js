@@ -3,7 +3,7 @@ import {
   solveHomography,
   homographyToCssMatrix3d,
   makeCoverMapper,
-  orderQuadCorners,
+  snapPointToDarkMark,
 } from './tracker.js';
 
 // DOM references
@@ -42,6 +42,7 @@ const rangeZoom = document.getElementById('rangeZoom');
 const valZoom = document.getElementById('valZoom');
 const colorSwatches = document.getElementById('colorSwatches');
 
+const btnTap4 = document.getElementById('btnTap4');
 const btnBold = document.getElementById('btnBold');
 const btnRotate = document.getElementById('btnRotate');
 const btnFlip = document.getElementById('btnFlip');
@@ -67,6 +68,10 @@ const state = {
   showHandles: false,
   draggingHandle: false,
   manualQuadScreen: null,
+  tapPickActive: false,
+  tapPickPts: [], // analysis coords collected during 4-tap calibration
+  lastFrameData: null,
+  lastMapper: null,
   opacity: 0.78,
   scale: 1.06,
   zoom: 1.0,
@@ -514,14 +519,33 @@ function drawHud(screenQuad, result, mapper) {
   hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   hudCtx.clearRect(0, 0, cw, ch);
 
-  // If searching in marks mode, highlight detected candidate dark dots
-  if (result.state === 'searching' && result.blobs && mapper) {
-    hudCtx.strokeStyle = 'rgba(255, 184, 0, 0.85)';
+  // If 4-tap picking mode is active, draw numbered targets for already-tapped corners
+  if (state.tapPickActive && mapper) {
+    for (let i = 0; i < state.tapPickPts.length; i++) {
+      const sp = mapper.analysisToScreen(state.tapPickPts[i].x, state.tapPickPts[i].y);
+      hudCtx.beginPath();
+      hudCtx.arc(sp.x, sp.y, 14, 0, Math.PI * 2);
+      hudCtx.fillStyle = 'rgba(40, 209, 96, 0.28)';
+      hudCtx.fill();
+      hudCtx.lineWidth = 2.5;
+      hudCtx.strokeStyle = '#28d160';
+      hudCtx.stroke();
+      hudCtx.fillStyle = '#ffffff';
+      hudCtx.font = 'bold 13px sans-serif';
+      hudCtx.textAlign = 'center';
+      hudCtx.textBaseline = 'middle';
+      hudCtx.fillText(String(i + 1), sp.x, sp.y);
+    }
+  }
+
+  // If searching in marks mode (or picking 4 points), highlight valid white-paper dot candidates
+  if ((result.state === 'searching' || state.tapPickActive) && result.blobs && mapper) {
+    hudCtx.strokeStyle = 'rgba(255, 184, 0, 0.9)';
     hudCtx.lineWidth = 2;
     for (const b of result.blobs.slice(0, 8)) {
       const sp = mapper.analysisToScreen(b.x, b.y);
       hudCtx.beginPath();
-      hudCtx.arc(sp.x, sp.y, 12, 0, Math.PI * 2);
+      hudCtx.arc(sp.x, sp.y, 11, 0, Math.PI * 2);
       hudCtx.stroke();
     }
   }
@@ -563,6 +587,12 @@ function drawHud(screenQuad, result, mapper) {
 
 function updateStatusBadge(result) {
   statusLed.className = 'led';
+  if (state.tapPickActive) {
+    const names = ['1/4: Лев. верх', '2/4: Прав. верх', '3/4: Прав. низ', '4/4: Лев. низ'];
+    statusLed.classList.add('occluded');
+    statusText.textContent = `Тапни ${names[state.tapPickPts.length] || ''}`;
+    return;
+  }
   if (state.frozen) {
     statusLed.classList.add('frozen');
     statusText.textContent = 'Заморожен';
@@ -604,9 +634,9 @@ function tick(nowMs) {
   const srcH = state.demoMode ? demoCanvas.height : video.videoHeight;
   if (!srcW || !srcH) return;
 
-  // Keep analysis buffer compact (~320px width) for <4ms tracking on mobile
-  const targetW = 320;
-  const targetH = Math.max(180, Math.round((srcH / srcW) * targetW));
+  // Use 480px analysis width so small 5-7mm pen dots on A4/A3 stay crisp and detectable
+  const targetW = 480;
+  const targetH = Math.max(240, Math.round((srcH / srcW) * targetW));
   if (analysisCanvas.width !== targetW || analysisCanvas.height !== targetH) {
     analysisCanvas.width = targetW;
     analysisCanvas.height = targetH;
@@ -620,6 +650,7 @@ function tick(nowMs) {
     targetW,
     targetH
   );
+  state.lastMapper = mapper;
 
   // If frozen or manual mode -> skip CV tracking and hold exact perspective quad
   if (state.frozen && state.frozenQuadScreen) {
@@ -633,10 +664,10 @@ function tick(nowMs) {
     if (!state.manualQuadScreen) {
       state.manualQuadScreen = defaultScreenQuad();
     }
-    state.showHandles = true;
-    positionHandles(state.manualQuadScreen);
+    state.showHandles = !state.tapPickActive;
+    positionHandles(state.showHandles ? state.manualQuadScreen : null);
     applyQuadToOverlay(state.manualQuadScreen);
-    drawHud(state.manualQuadScreen, { state: 'manual' }, mapper);
+    drawHud(state.tapPickActive ? null : state.manualQuadScreen, { state: 'manual' }, mapper);
     updateStatusBadge({ state: 'manual' });
     return;
   }
@@ -644,7 +675,10 @@ function tick(nowMs) {
   // Draw current video frame into analysis buffer and run CV tracker
   analysisCtx.drawImage(srcEl, 0, 0, targetW, targetH);
   const frameData = analysisCtx.getImageData(0, 0, targetW, targetH).data;
-  const result = tracker.update(frameData, targetW, targetH, nowMs * 0.001);
+  state.lastFrameData = frameData;
+  const result = state.tapPickActive
+    ? { state: 'searching', visibleCount: state.tapPickPts.length, quad: null, blobs: tracker.lastBlobs }
+    : tracker.update(frameData, targetW, targetH, nowMs * 0.001);
 
   let screenQuad = null;
   if (result.quad) {
@@ -769,6 +803,70 @@ for (const tab of modeTabs) {
     }
   });
 }
+
+btnTap4.addEventListener('click', () => {
+  state.tapPickActive = !state.tapPickActive;
+  state.tapPickPts = [];
+  btnTap4.classList.toggle('active', state.tapPickActive);
+  if (state.tapPickActive) {
+    state.frozen = false;
+    btnFreeze.classList.remove('active');
+    state.showHandles = false;
+    positionHandles(null);
+    if (tracker.mode === 'paper') {
+      tracker.setMode('marks');
+      modeTabs.forEach((t) => t.classList.toggle('active', t.dataset.mode === 'marks'));
+    }
+    showToast('Тапни по очереди 4 точки: Лев.верх → Прав.верх → Прав.низ → Лев.низ');
+  } else {
+    showToast('Режим указания точек отменён');
+  }
+});
+
+// Tap directly on camera viewport to pick & magnetically snap 4 corner marks
+stage.addEventListener('pointerdown', (e) => {
+  if (!state.tapPickActive || !state.lastMapper) return;
+  if (e.target.closest('#topBar, #bottomSheet, #startOverlay, #helpModal, .corner-handle')) return;
+  e.preventDefault();
+
+  const rect = stage.getBoundingClientRect();
+  const cx = rect.width * 0.5;
+  const cy = rect.height * 0.5;
+  const sx = cx + (e.clientX - rect.left - cx) / state.zoom;
+  const sy = cy + (e.clientY - rect.top - cy) / state.zoom;
+  const ap = state.lastMapper.screenToAnalysis(sx, sy);
+
+  let finalPt = ap;
+  if (tracker.mode === 'marks' && state.lastFrameData && analysisCanvas.width) {
+    const snapped = snapPointToDarkMark(
+      state.lastFrameData,
+      analysisCanvas.width,
+      analysisCanvas.height,
+      ap.x,
+      ap.y,
+      36
+    );
+    finalPt = { x: snapped.x, y: snapped.y };
+  }
+
+  state.tapPickPts.push(finalPt);
+  if (state.tapPickPts.length >= 4) {
+    const pts = state.tapPickPts.slice(0, 4);
+    state.tapPickActive = false;
+    state.tapPickPts = [];
+    btnTap4.classList.remove('active');
+
+    if (tracker.mode === 'manual') {
+      state.manualQuadScreen = pts.map((p) => state.lastMapper.analysisToScreen(p.x, p.y));
+      positionHandles(state.manualQuadScreen);
+      applyQuadToOverlay(state.manualQuadScreen);
+      showToast('4 угла зафиксированы!');
+    } else {
+      tracker.seedCorners(pts, performance.now() * 0.001);
+      showToast('Привязано к твоим 4 точкам!');
+    }
+  }
+});
 
 btnSeedHandles.addEventListener('click', () => {
   state.showHandles = !state.showHandles;

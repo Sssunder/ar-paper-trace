@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0c0e12" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <title>AR Paper Trace — Трекинг листа А3</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=2" />
 </head>
 <body>
   <div id="stage">
@@ -42,7 +42,7 @@
       <div class="mode-tabs" role="tablist">
         <button class="mode-tab active" data-mode="marks" role="tab">4 Метки</button>
         <button class="mode-tab" data-mode="paper" role="tab">Лист А3</button>
-        <button class="mode-tab" data-mode="manual" role="tab">Вручную</button>
+        <button class="mode-tab" data-mode="manual" role="tab">Штатив</button>
       </div>
       <button class="collapse-btn" id="btnCollapse" title="Свернуть панель" aria-label="Свернуть панель">▾</button>
     </div>
@@ -78,12 +78,13 @@
       </div>
 
       <div class="chip-row">
+        <button class="chip primary" id="btnTap4">🎯 Тыкнуть 4 точки</button>
         <button class="chip" id="btnBold">Жирнее</button>
         <button class="chip" id="btnRotate">Повернуть 90°</button>
         <button class="chip" id="btnFlip">Зеркало</button>
-        <button class="chip" id="btnSeedHandles">Поправить углы</button>
-        <button class="chip" id="btnReset">Перезахват</button>
-        <button class="chip primary" id="btnUpload">+ Своё фото</button>
+        <button class="chip" id="btnSeedHandles">Двигать углы</button>
+        <button class="chip" id="btnReset">Сброс</button>
+        <button class="chip" id="btnUpload">+ Своё фото</button>
         <input type="file" id="fileInput" accept="image/*" hidden />
       </div>
     </div>
@@ -130,6 +131,6 @@
 
   <div id="toast"></div>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=2"></script>
 </body>
 </html>

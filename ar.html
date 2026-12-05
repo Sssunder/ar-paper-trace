@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0c0e12" />
+  <title>ARCore 3D-Якорь — Скелет на А3/А4</title>
+  <style>
+    :root {
+      --bg: #0c0e12;
+      --surface: rgba(16, 19, 26, 0.84);
+      --border: rgba(255, 255, 255, 0.14);
+      --border-strong: rgba(255, 255, 255, 0.26);
+      --text: #f5f7fb;
+      --muted: #98a2b3;
+      --ok: #28d160;
+      --warn: #ffb800;
+      --blue: #2f8cff;
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    }
+
+    #xrCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* Start Screen */
+    #startScreen {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      background: radial-gradient(circle at 50% 18%, #182234 0%, #0b0d12 72%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background: rgba(20, 24, 33, 0.94);
+      border: 1px solid var(--border-strong);
+      border-radius: 24px;
+      padding: 24px 20px 20px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: #7ee79f;
+      background: rgba(40, 209, 96, 0.14);
+      border: 1px solid rgba(40, 209, 96, 0.35);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    h1 {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+    .sub {
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.45;
+      margin-bottom: 16px;
+    }
+    .steps {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      margin-bottom: 18px;
+      font-size: 13px;
+      line-height: 1.4;
+      color: #e4e8f0;
+    }
+    .steps li {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+    .num {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.13);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+    .btn-primary {
+      width: 100%;
+      padding: 15px 16px;
+      border-radius: 14px;
+      border: none;
+      background: #ffffff;
+      color: #0c0e12;
+      font-size: 15.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .btn-link {
+      display: block;
+      width: 100%;
+      text-align: center;
+      margin-top: 10px;
+      padding: 11px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    #supportNote {
+      margin-top: 12px;
+      font-size: 12.5px;
+      line-height: 1.4;
+      color: var(--muted);
+      text-align: center;
+    }
+    #supportNote.err {
+      color: #ff8a80;
+      background: rgba(255, 59, 48, 0.14);
+      border: 1px solid rgba(255, 59, 48, 0.35);
+      border-radius: 10px;
+      padding: 10px;
+      text-align: left;
+    }
+
+    /* WebXR DOM Overlay (shown INSIDE native ARCore camera session!) */
+    #xrOverlay {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: none;
+      pointer-events: none;
+    }
+    #xrOverlay.active {
+      display: block;
+    }
+
+    .top-bar {
+      position: absolute;
+      top: max(12px, env(safe-area-inset-top));
+      left: 12px;
+      right: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .top-bar > * {
+      pointer-events: auto;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 13px;
+      border-radius: 999px;
+      background: var(--surface);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 600;
+      max-width: 64vw;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .led {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--warn);
+      box-shadow: 0 0 8px var(--warn);
+    }
+    .led.ready {
+      background: var(--blue);
+      box-shadow: 0 0 8px var(--blue);
+    }
+    .led.locked {
+      background: var(--ok);
+      box-shadow: 0 0 8px var(--ok);
+    }
+
+    .top-btns {
+      display: flex;
+      gap: 6px;
+    }
+    .icon-btn {
+      width: 40px;
+      height: 40px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      backdrop-filter: blur(16px);
+      color: var(--text);
+      font-size: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    /* Big Place Button (shown while aiming at sheet before lock) */
+    #placeBar {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: max(22px, env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      pointer-events: auto;
+      max-width: 420px;
+      margin: 0 auto;
+    }
+    .format-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      width: 100%;
+      background: var(--surface);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 4px;
+    }
+    .fmt-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13.5px;
+      font-weight: 700;
+      padding: 10px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    .fmt-btn.active {
+      background: rgba(255, 255, 255, 0.18);
+      color: #fff;
+    }
+    .btn-place {
+      width: 100%;
+      padding: 16px;
+      border-radius: 16px;
+      border: none;
+      background: #28d160;
+      color: #07140b;
+      font-size: 16px;
+      font-weight: 800;
+      box-shadow: 0 10px 28px rgba(40, 209, 96, 0.35);
+      cursor: pointer;
+    }
+    .btn-place:disabled {
+      background: rgba(255, 255, 255, 0.16);
+      color: rgba(255, 255, 255, 0.5);
+      box-shadow: none;
+    }
+
+    /* Bottom Controls (shown AFTER locked onto sheet) */
+    #controlsSheet {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: max(10px, env(safe-area-inset-bottom));
+      background: var(--surface);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 10px 12px 12px;
+      max-width: 500px;
+      margin: 0 auto;
+      pointer-events: auto;
+      display: none;
+    }
+    #controlsSheet.open {
+      display: block;
+    }
+    #controlsSheet.collapsed .sheet-body {
+      display: none;
+    }
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .head-chips {
+      display: flex;
+      gap: 6px;
+      flex: 1;
+    }
+    .sheet-body {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .lbl {
+      width: 78px;
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 500;
+      flex-shrink: 0;
+    }
+    .val {
+      width: 44px;
+      font-size: 12px;
+      font-weight: 600;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      flex: 1;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.2);
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: #fff;
+      border: 2px solid #151922;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+    }
+    .swatches {
+      display: flex;
+      gap: 10px;
+      flex: 1;
+    }
+    .swatch {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.25);
+      cursor: pointer;
+    }
+    .swatch.active {
+      transform: scale(1.16);
+      border-color: #fff;
+      box-shadow: 0 0 0 2px rgba(47, 140, 255, 0.75);
+    }
+    .chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .chip {
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 10px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    .chip.active {
+      background: rgba(47, 140, 255, 0.3);
+      border-color: rgba(47, 140, 255, 0.9);
+    }
+    .chip.danger {
+      background: rgba(255, 59, 48, 0.2);
+      border-color: rgba(255, 59, 48, 0.65);
+      color: #ffb3ae;
+    }
+    .nudge-group {
+      display: inline-flex;
+      gap: 4px;
+    }
+    .nudge-btn {
+      width: 34px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.09);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    /* Locked drawing mode */
+    #unlockBtn {
+      position: absolute;
+      top: max(12px, env(safe-area-inset-top));
+      right: 12px;
+      display: none;
+      padding: 9px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 184, 0, 0.8);
+      background: rgba(16, 19, 26, 0.88);
+      color: #ffda6a;
+      font-size: 13px;
+      font-weight: 700;
+      pointer-events: auto;
+      cursor: pointer;
+    }
+    #xrOverlay.ui-locked .top-bar,
+    #xrOverlay.ui-locked #placeBar,
+    #xrOverlay.ui-locked #controlsSheet {
+      display: none !important;
+    }
+    #xrOverlay.ui-locked #unlockBtn {
+      display: inline-flex;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="xrCanvas"></canvas>
+
+  <!-- Start Screen -->
+  <div id="startScreen">
+    <div class="card">
+      <div class="badge">Нативный Google ARCore 6-DoF</div>
+      <h1>AR-проектор без точек</h1>
+      <p class="sub">Использует встроенный 3D-трекинг Google ARCore на твоём телефоне — никаких меток, штативов и подписок.</p>
+      <ol class="steps">
+        <li><span class="num">1</span><span>Наведи камеру на лист <b>А3 или А4</b> и чуть поводи телефоном (2 сек), чтобы ARCore поймал плоскость стола.</span></li>
+        <li><span class="num">2</span><span>Нажми <b>«Закрепить на листе»</b> — скелет в точном физическом размере А3/А4 намертво прибьётся к бумаге.</span></li>
+        <li><span class="num">3</span><span>Свободно двигай телефон и приближай к мелким костям — картинка останется на месте.</span></li>
+      </ol>
+      <button class="btn-primary" id="btnEnterAr" type="button">Запустить ARCore 3D-якорь</button>
+      <a class="btn-link" href="./index.html">← Запасной режим без ARCore</a>
+      <div id="supportNote">Проверяю поддержку ARCore WebXR…</div>
+    </div>
+  </div>
+
+  <!-- Live ARCore DOM Overlay -->
+  <div id="xrOverlay">
+    <div class="top-bar">
+      <div class="pill">
+        <span class="led" id="led"></span>
+        <span id="statusTxt">Поводи телефоном над столом…</span>
+      </div>
+      <div class="top-btns">
+        <button class="icon-btn" id="btnLock" type="button" title="Замок кнопок">🔒</button>
+        <button class="icon-btn" id="btnExit" type="button" title="Выйти из AR">✕</button>
+      </div>
+    </div>
+
+    <button id="unlockBtn" type="button">🔓 Разблокировать</button>
+
+    <!-- Before placement -->
+    <div id="placeBar">
+      <div class="format-row">
+        <button class="fmt-btn active" data-fmt="A3" type="button">А3 (29.7×42 см)</button>
+        <button class="fmt-btn" data-fmt="A4" type="button">А4 (21×29.7 см)</button>
+      </div>
+      <button class="btn-place" id="btnPlace" type="button" disabled>Ищу поверхность стола…</button>
+    </div>
+
+    <!-- After placement -->
+    <div id="controlsSheet">
+      <div class="sheet-head">
+        <div class="head-chips">
+          <button class="chip" id="btnFmtToggle" type="button">Формат: А3</button>
+          <button class="chip danger" id="btnReplace" type="button">Переставить</button>
+        </div>
+        <button class="icon-btn" id="btnCollapse" type="button" style="width:34px;height:34px;border-radius:10px;font-size:14px;">▾</button>
+      </div>
+
+      <div class="sheet-body">
+        <div class="row">
+          <span class="lbl">Прозрачность</span>
+          <input type="range" id="rngOpacity" min="15" max="100" value="85" />
+          <span class="val" id="valOpacity">85%</span>
+        </div>
+
+        <div class="row">
+          <span class="lbl">Масштаб</span>
+          <input type="range" id="rngScale" min="50" max="150" value="100" />
+          <span class="val" id="valScale">100%</span>
+        </div>
+
+        <div class="row">
+          <span class="lbl">Поворот</span>
+          <input type="range" id="rngYaw" min="-180" max="180" value="0" />
+          <span class="val" id="valYaw">0°</span>
+        </div>
+
+        <div class="row">
+          <span class="lbl">Сдвиг (3 мм)</span>
+          <div class="nudge-group">
+            <button class="nudge-btn" data-dx="-0.003" data-dz="0" type="button">←</button>
+            <button class="nudge-btn" data-dx="0" data-dz="-0.003" type="button">↑</button>
+            <button class="nudge-btn" data-dx="0" data-dz="0.003" type="button">↓</button>
+            <button class="nudge-btn" data-dx="0.003" data-dz="0" type="button">→</button>
+            <button class="chip" id="btnCenterNudge" type="button">0</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <span class="lbl">Цвет линий</span>
+          <div class="swatches" id="swatches">
+            <button class="swatch active" data-color="#ff2d2d" style="background:#ff2d2d" type="button"></button>
+            <button class="swatch" data-color="#000000" style="background:#111111" type="button"></button>
+            <button class="swatch" data-color="#00e676" style="background:#00e676" type="button"></button>
+            <button class="swatch" data-color="#00b0ff" style="background:#00b0ff" type="button"></button>
+          </div>
+        </div>
+
+        <div class="chip-row">
+          <button class="chip" id="btnBold" type="button">Жирнее</button>
+          <button class="chip" id="btnFrame" type="button">Рамка: вкл</button>
+          <button class="chip" id="btnFlip" type="button">Зеркало</button>
+          <button class="chip" id="btnUpload" type="button">+ Своё фото</button>
+          <input type="file" id="fileInput" accept="image/*" hidden />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./xr-ar.js?v=1"></script>
+</body>
+</html>
